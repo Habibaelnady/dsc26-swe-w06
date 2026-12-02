@@ -1,14 +1,18 @@
-"""The HTTP layer around explain_stream.
 
-Keep `StreamSettings` and `create_app` exactly as named; the public and hidden tests import
-them."""
 from collections.abc import Sequence
 from dataclasses import dataclass
+import json
+from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
+from fastapi.responses import JSONResponse
+from fastapi.sse import EventSourceResponse
+from pydantic import BaseModel, Field
 
-from app.budget import DailyBudget
+from app import providers as provider_module
+from app.budget import DailyBudget, estimate_cost_usd
 from app.providers import LLMProvider
+from app.stream import explain_stream
 
 
 @dataclass
@@ -18,17 +22,78 @@ class StreamSettings:
     max_output_tokens: int = 400
 
 
-def create_app(providers: Sequence[LLMProvider], budget: DailyBudget,
-               settings: StreamSettings | None = None) -> FastAPI:
-    """Return a NEW FastAPI app exposing POST /v1/clauses/explain.
+class ExplainRequest(BaseModel):
+    clause_text: str = Field(min_length=1, max_length=8000)
+    language: Literal["ar", "en"]
 
-    - Header X-Tenant-ID (required, 1-64 chars). Body {"clause_text": 1-8000 chars,
-      "language": "ar" | "en"}. Build the prompt with app.providers.build_prompt.
-    - Before streaming: invalid input is 422; if the tenant cannot afford even the
-      cheapest provider's worst-case estimate, 429 application/problem+json with type
-      /problems/budget-exhausted. Providers are not called in either case.
-    - Otherwise, a text/event-stream response (use fastapi.sse.EventSourceResponse and
-      ServerSentEvent) whose events are explain_stream's events, named meta, token, done
-      and error, each event's data as JSON.
-    """
-    raise NotImplementedError
+
+def create_app(
+    providers: Sequence[LLMProvider],
+    budget: DailyBudget,
+    settings: StreamSettings | None = None
+) -> FastAPI:
+
+    app = FastAPI()
+
+    if settings is None:
+        settings = StreamSettings()
+
+    @app.post("/v1/clauses/explain")
+    async def explain_clause(
+        body: ExplainRequest,
+        tenant: str = Header(
+            ...,
+            alias="X-Tenant-ID",
+            min_length=1,
+            max_length=64
+        )
+    ):
+
+        prompt = provider_module.build_prompt(
+            body.clause_text,
+            body.language
+        )
+
+        if providers:
+            cheapest_estimate = min(
+                estimate_cost_usd(
+                    provider,
+                    prompt,
+                    settings.max_output_tokens
+                )
+                for provider in providers
+            )
+
+            if budget.remaining(tenant) < cheapest_estimate:
+                return JSONResponse(
+                    status_code=429,
+                    media_type="application/problem+json",
+                    content={
+                        "type": "/problems/budget-exhausted",
+                        "title": "Daily AI budget exhausted",
+                        "status": 429
+                    }
+                )
+
+        
+        async def generate_events():
+            async for event in explain_stream(
+                prompt,
+                providers,
+                tenant=tenant,
+                budget=budget,
+                ttft_timeout_s=settings.ttft_timeout_s,
+                total_timeout_s=settings.total_timeout_s,
+                max_output_tokens=settings.max_output_tokens
+            ):
+                data = json.dumps(event.data, ensure_ascii=False)
+
+                yield (
+                    f"event: {event.kind}\n"
+                    f"data: {data}\n\n"
+                )
+
+
+        return EventSourceResponse(generate_events())
+
+    return app

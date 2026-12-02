@@ -1,22 +1,22 @@
 # AI usage
 
-Keep all three headings exactly as they are. If this file is missing or any heading is
-missing, the grader stops and gives 0 ("AI_USAGE.md missing or incomplete"). The content
-is not scored, but your Track Mentor reads it and the W8 defence can ask about it.
+I used ChatGPT to understand the task, and implement logic.
 
 ## Tools
 
-<!-- Which tools you used (ChatGPT, Copilot, Claude, Cursor, none...) and for which parts. -->
+ChatGPT
 
 ## What AI got wrong
 
-<!-- At least one thing an assistant got wrong that you changed, and how you noticed
-(a test failed, the docs said otherwise, you ran it). -->
+ChatGPT first suggested sending ServerSentEvent objects directly through EventSourceResponse, but the public test failed because the objects could not be encoded. I fixed this by converting the event data to JSON and sending it in the correct SSE format.
 
 ## In my own words
 
-<!-- Answer without AI, one or two sentences each. -->
 
 1. Why is it safe to switch provider before the first token and not after?
+before the first token the user hasn't received any answer yet so we can switch to another provider if the first one fails
+after it switching could mix two different answers and make the response inconsistent
 
 2. Which checks did you put before the stream starts, and why could they not be error events instead?
+request body, the tenant ID and the language
+because they need to return normal HTTP errors like 422 or 429 while after the stream starts the response status is already 200
